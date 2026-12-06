@@ -129,10 +129,16 @@ been started once:
 PAPER_DIR=/path/to/paper-server ./build.sh
 ```
 
-The JDK comes from `JAVA_HOME`, or from `PATH`. The jar lands next to `build.sh`.
+The JDK comes from `JAVA_HOME`, or from `PATH`. The build also needs `curl` (it downloads bStats
+into `lib/` the first time) and Python 3. The jar lands next to `build.sh`.
 
 `test/run.sh` builds two tiny hand-made maps (one GoldSrc, one Source) and voxelizes them without a
 server.
+
+## Metrics
+
+BspImport sends anonymous usage stats to [bStats](https://bstats.org/plugin/bukkit/BspImport/35920)
+(server count, Minecraft and Java versions). Turn them off for every plugin in `plugins/bStats/config.yml`.
 
 ## License
 

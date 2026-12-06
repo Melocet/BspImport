@@ -16,6 +16,7 @@ import com.melocet.bspimport.convert.VoxelGrid;
 import com.melocet.bspimport.convert.Voxelizer;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bstats.bukkit.Metrics;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -73,6 +74,9 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         reload();
         purged.addAll(YamlConfiguration.loadConfiguration(purgedFile()).getStringList("tags"));
         getServer().getPluginManager().registerEvents(this, this);
+        // anonymous usage stats (bstats.org/plugin/bukkit/BspImport/35920); server owners can turn
+        // them off in plugins/bStats/config.yml
+        new Metrics(this, 35920);
     }
 
     /** Tags of undone imports: their displays in chunks that weren't loaded at undo go when the chunk loads. */
