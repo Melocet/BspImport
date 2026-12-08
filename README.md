@@ -141,6 +141,7 @@ knowing:
 | `button-door` | `IRON_DOOR` | What the doors a button opens are made of |
 | `teleports` | `true` | The map's teleports |
 | `undo-history` | `10` | How many of the newest imports can be undone |
+| `update-check` | `true` | Tell the console and `bspimport.use` players when a newer release is out |
 | `texture-rules` | | Force a block for texture names matching a regular expression |
 
 ## Building from source

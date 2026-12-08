@@ -91,6 +91,7 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         // anonymous usage stats (bstats.org/plugin/bukkit/BspImport/35920); server owners can turn
         // them off in plugins/bStats/config.yml
         new Metrics(this, 35920);
+        if (getConfig().getBoolean("update-check", true)) new UpdateChecker(this).start();
     }
 
     /** Tags of undone imports: their displays in chunks that weren't loaded at undo go when the chunk loads. */
