@@ -147,12 +147,21 @@ public final class Voxelizer {
      */
     public record Extras(PropSet props, java.util.regex.Pattern metalDoors, int doorMaxWidth,
                          java.util.function.Predicate<Map<String, String>> keep, java.util.BitSet seeThrough,
-                         Patterns patterns, Lights lights, Displays displays) {
+                         Patterns patterns, Lights lights, Displays displays, Links links) {
         public Extras(PropSet props, java.util.regex.Pattern metalDoors, int doorMaxWidth,
                       java.util.function.Predicate<Map<String, String>> keep, java.util.BitSet seeThrough) {
-            this(props, metalDoors, doorMaxWidth, keep, seeThrough, null, null, null);
+            this(props, metalDoors, doorMaxWidth, keep, seeThrough, null, null, null, null);
+        }
+
+        public Extras(PropSet props, java.util.regex.Pattern metalDoors, int doorMaxWidth,
+                      java.util.function.Predicate<Map<String, String>> keep, java.util.BitSet seeThrough,
+                      Patterns patterns, Lights lights, Displays displays) {
+            this(props, metalDoors, doorMaxWidth, keep, seeThrough, patterns, lights, displays, null);
         }
     }
+
+    /** Buttons that open the map's doors, and the map's teleports. */
+    public record Links(boolean buttons, boolean teleports) {}
 
     /** Picks a block variant for one spot of a texture, from the texels the block covers. */
     public interface Patterns {
@@ -218,6 +227,11 @@ public final class Voxelizer {
         placePatterns(g, extras.patterns());
         placeProps(g, extras.props(), extras.displays());
         placeLights(g, extras);
+        if (extras.links() != null) {
+            MapLinks links = new MapLinks(map);
+            if (extras.links().buttons()) links.placeButtons(g, extras.keep());
+            if (extras.links().teleports()) links.findTeleports(g, extras.keep());
+        }
         clipDisplays(g);
         findSpawns(g);
         progress.accept(96);
@@ -785,6 +799,7 @@ public final class Voxelizer {
                 g.kind[upper] = VoxelGrid.DOOR;
                 g.doors.put(lower, new VoxelGrid.Door(false, alongX, right, metal));
                 g.doors.put(upper, new VoxelGrid.Door(true, alongX, right, metal));
+                if (!d.target().isEmpty()) g.doorNames.computeIfAbsent(d.target(), k -> new ArrayList<>()).add(lower);
                 for (int y = bottom + 2; y < top && y < g.ny; y++) {
                     int i = g.index(x, y, z);
                     if (g.kind[i] != VoxelGrid.AIR) break;
@@ -1284,7 +1299,7 @@ public final class Voxelizer {
         return null;
     }
 
-    private static int standable(VoxelGrid g, int x, int y, int z) {
+    static int standable(VoxelGrid g, int x, int y, int z) {
         int[] tries = {0, 1, -1, 2, -2, 3, -3};
         for (int d : tries) {
             int yy = y + d;
@@ -1329,11 +1344,25 @@ public final class Voxelizer {
                     t.variant[to] = g.variant[from];
                     VoxelGrid.Door door = g.doors.get(from);
                     if (door != null) t.doors.put(to, door);
+                    VoxelGrid.Button button = g.buttons.get(from);
+                    if (button != null) t.buttons.put(to, button);
                 }
             }
         }
         for (VoxelGrid.Spawn s : g.ctSpawns) t.ctSpawns.add(new VoxelGrid.Spawn(s.x() - x0, s.y() - y0, s.z() - z0, s.yaw()));
         for (VoxelGrid.Spawn s : g.tSpawns) t.tSpawns.add(new VoxelGrid.Spawn(s.x() - x0, s.y() - y0, s.z() - z0, s.yaw()));
+        for (Map.Entry<String, List<Integer>> e : g.doorNames.entrySet()) {
+            List<Integer> moved = new ArrayList<>();
+            for (int i : e.getValue()) {
+                int x = i % g.nx, z = (i / g.nx) % g.nz, y = i / (g.nx * g.nz);
+                if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1) moved.add(t.index(x - x0, y - y0, z - z0));
+            }
+            if (!moved.isEmpty()) t.doorNames.put(e.getKey(), moved);
+        }
+        for (VoxelGrid.Teleport p : g.teleports) {
+            t.teleports.add(new VoxelGrid.Teleport(p.x0() - x0, p.y0() - y0, p.z0() - z0, p.x1() - x0, p.y1() - y0, p.z1() - z0,
+                    p.tx() - x0, p.ty() - y0, p.tz() - z0, p.yaw()));
+        }
         t.walkThrough.addAll(g.walkThrough);
         for (VoxelGrid.Display d : g.displays) t.displays.add(new VoxelGrid.Display(d.x() - x0, d.y() - y0, d.z() - z0, d.sx(), d.sy(), d.sz(), d.texture()));
         return t;

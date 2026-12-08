@@ -24,7 +24,7 @@ public class PropTest {
         GameFiles files = GameFiles.open(List.of(Path.of(args[1])), m.packedFiles(), Logger.getLogger("t"));
         PropSet props = PropBuilder.build(m, files, new PropBuilder.Options(true, 12,
                 List.of(Pattern.compile("props_skybox/"), Pattern.compile("/gibs?/"), Pattern.compile("foliage|grass|fern|ivy"), Pattern.compile("decal")),
-                true, true));
+                true, true, e -> true));
         System.out.printf("props built in %d ms: %s; placed %d, skipped %d, missing %d, doors %d, materials %d%n",
                 (System.nanoTime() - t) / 1_000_000, files.describe(), props.placed, props.skipped, props.missingModels,
                 props.doors.size(), props.materialNames.size());
@@ -35,7 +35,7 @@ public class PropTest {
         t = System.nanoTime();
         VoxelGrid g = new Voxelizer(m, new Voxelizer.Options(Double.parseDouble(System.getProperty("scale", "32")), 4, 0.25, 2, 3,
                 Set.of("func_brush", "func_wall", "func_breakable", "func_breakable_surf"), Set.of(), Set.of("func_simpleladder")))
-                .run(x -> { }, new Voxelizer.Extras(props, Pattern.compile("metal|steel|iron|jail|cell|bars|gate|security"), 2));
+                .run(x -> { }, new Voxelizer.Extras(props, Pattern.compile("metal|steel|iron|jail|cell|bars|gate|security"), 2, e -> true, new java.util.BitSet()));
         System.out.printf("voxelized in %d ms: %dx%dx%d, solid %d, doors %d blocks (%d halves recorded)%n",
                 (System.nanoTime() - t) / 1_000_000, g.nx, g.ny, g.nz, g.count(VoxelGrid.SOLID), g.count(VoxelGrid.DOOR), g.doors.size());
         int base = m.textureNames().length;

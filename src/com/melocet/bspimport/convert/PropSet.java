@@ -11,8 +11,15 @@ public final class PropSet {
     /** Triangles of one placed prop, 9 floats each, and the material of each triangle. */
     public record Instance(String model, float[] triangles, int[] material) {}
 
-    /** A door's closed box in map space, and whatever names it (texture or model) for picking its look. */
-    public record Door(double[] box, String name) {}
+    /**
+     * A door's closed box in map space, whatever names it (texture or model) for picking its look, and
+     * its targetname (lower case, empty when it has none) for what opens it.
+     */
+    public record Door(double[] box, String name, String target) {
+        public Door(double[] box, String name) {
+            this(box, name, "");
+        }
+    }
 
     public final List<Instance> instances = new ArrayList<>();
     public final List<Door> doors = new ArrayList<>();

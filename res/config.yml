@@ -68,6 +68,21 @@ wood-door: OAK_DOOR
 metal-door: WAXED_WEATHERED_COPPER_DOOR
 metal-door-names: "metal|steel|iron|jail|cell|bars|gate|security"
 
+# Buttons that open the map's doors (func_button, straight or through relays, multi_managers and
+# Source outputs) become Minecraft buttons where the map has them. Doors a button opens get
+# button-door and open only with their button, as in the game: jail cells stay shut until the
+# warden opens them. Pressing again shuts them.
+buttons: true
+button-block: POLISHED_BLACKSTONE_BUTTON
+button-door: IRON_DOOR
+# trigger_teleport: walking into one sends you where the map does.
+teleports: true
+
+# Imports are kept across restarts in plugins/BspImport/history/ (/bsp history lists them). This many
+# of the newest can still be taken back out with /bsp undo; older ones keep their buttons and
+# teleports working but can't be undone.
+undo-history: 10
+
 # Source props (furniture, cars, lamps...) are built from the game's own models and materials. Put
 # the game's *_dir.vpk files (with their _000.vpk, _001.vpk... parts), or loose models/ and materials/
 # folders, in plugins/BspImport/content/. One folder per game inside it works too. Or leave the game

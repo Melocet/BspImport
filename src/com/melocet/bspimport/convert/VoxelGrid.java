@@ -17,6 +17,8 @@ public final class VoxelGrid {
     public static final byte DOOR = 6;
     /** An invisible light block; its level (1..15) is kept in {@link #shape}. */
     public static final byte LIGHT = 7;
+    /** A button on a wall, floor or ceiling; details in {@link #buttons}. */
+    public static final byte BUTTON = 8;
 
     /** A spawn inside the grid, feet position, Minecraft yaw. */
     public record Spawn(double x, double y, double z, float yaw) {}
@@ -24,9 +26,36 @@ public final class VoxelGrid {
     /**
      * One door half. alongX: the door panel runs along x (so it closes a gap in a wall running along x).
      */
-    public record Door(boolean upper, boolean alongX, boolean rightHinge, boolean metal) {}
+    public record Door(boolean upper, boolean alongX, boolean rightHinge, boolean metal, boolean linked) {
+        public Door(boolean upper, boolean alongX, boolean rightHinge, boolean metal) {
+            this(upper, alongX, rightHinge, metal, false);
+        }
+
+        public Door asLinked() {
+            return new Door(upper, alongX, rightHinge, metal, true);
+        }
+    }
 
     public final java.util.Map<Integer, Door> doors = new java.util.HashMap<>();
+    /** The lower half of every door that came from a named map door (its targetname, lower case). */
+    public final java.util.Map<String, List<Integer>> doorNames = new java.util.HashMap<>();
+
+    /**
+     * A button. facing: the way it points out of what it's stuck on (0 north, 1 east, 2 south, 3 west,
+     * 4 up: on a floor, 5 down: on a ceiling). doors: the names of the map doors it opens.
+     */
+    public record Button(int facing, List<String> doors) {}
+
+    public final java.util.Map<Integer, Button> buttons = new java.util.HashMap<>();
+
+    /**
+     * Where a map teleports you: the trigger's box (min and max corner, in blocks from the grid's
+     * corner) and where you land (feet, Minecraft yaw).
+     */
+    public record Teleport(double x0, double y0, double z0, double x1, double y1, double z1,
+                           double tx, double ty, double tz, float yaw) {}
+
+    public final List<Teleport> teleports = new ArrayList<>();
 
     /**
      * A small prop part shown as a scaled block display instead of blocks: min corner and size in
@@ -85,7 +114,7 @@ public final class VoxelGrid {
     }
 
     public static boolean open(byte k) {
-        return k == AIR || k == WATER || k == LADDER || k == DOOR || k == LIGHT;
+        return k == AIR || k == WATER || k == LADDER || k == DOOR || k == LIGHT || k == BUTTON;
     }
 
     public int count(byte k) {

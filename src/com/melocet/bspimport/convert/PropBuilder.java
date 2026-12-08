@@ -35,6 +35,10 @@ public final class PropBuilder {
 
     private PropBuilder() {}
 
+    private static String targetOf(Map<String, String> e) {
+        return e.getOrDefault("targetname", "").trim().toLowerCase(Locale.ROOT);
+    }
+
     public static PropSet build(MapData map, GameFiles files, Options o) {
         PropSet set = new PropSet();
         Map<String, StudioModel> models = new HashMap<>();
@@ -55,11 +59,11 @@ public final class PropBuilder {
                 double[] mb = map.modelBounds(index);
                 double[] origin = vector(e.get("origin"));
                 double[] box = {mb[0] + origin[0], mb[1] + origin[1], mb[2] + origin[2], mb[3] + origin[0], mb[4] + origin[1], mb[5] + origin[2]};
-                set.doors.add(new PropSet.Door(box, faceName(map, index) + " " + e.getOrDefault("targetname", "")));
+                set.doors.add(new PropSet.Door(box, faceName(map, index) + " " + e.getOrDefault("targetname", ""), targetOf(e)));
             } else if (MODEL_DOORS.contains(cls) && model.startsWith("models/") && files != null) {
                 StudioModel m = models.computeIfAbsent(model, k -> StudioModel.load(files, k));
                 if (m == null) continue;
-                set.doors.add(new PropSet.Door(transformedBox(m.bounds, vector(e.get("origin")), vector(e.get("angles"))), model));
+                set.doors.add(new PropSet.Door(transformedBox(m.bounds, vector(e.get("origin")), vector(e.get("angles"))), model, targetOf(e)));
             }
         }
         if (files == null) return set;

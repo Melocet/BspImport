@@ -5,11 +5,16 @@ import com.melocet.bspimport.bsp.EntityLogic;
 import com.melocet.bspimport.bsp.MapData;
 import com.melocet.bspimport.bsp.SourceBsp;
 import com.melocet.bspimport.bsp.WadLibrary;
+import com.melocet.bspimport.convert.BlockChooser;
 import com.melocet.bspimport.convert.BlockPalette;
 import com.melocet.bspimport.convert.PatternPicker;
 import com.melocet.bspimport.convert.Placer;
 import com.melocet.bspimport.convert.PropBuilder;
 import com.melocet.bspimport.convert.PropSet;
+import com.melocet.bspimport.convert.SchematicWriter;
+import com.melocet.bspimport.history.ImportRecord;
+import com.melocet.bspimport.history.ImportStore;
+import com.melocet.bspimport.history.WorldLinks;
 import com.melocet.bspimport.game.GameFiles;
 import com.melocet.bspimport.game.MaterialColors;
 import com.melocet.bspimport.convert.VoxelGrid;
@@ -53,10 +58,11 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
     private WadLibrary wads;
     private Placer running;
     private String runningFor;
-    /** The last build, finished or not, kept so /bsp undo can take it back. */
-    private Placer lastImport;
-    private String lastImportName;
+    private boolean exporting;
     private boolean undoing;
+    /** The imports still standing, across restarts: what /bsp undo takes back out. */
+    private ImportStore store;
+    private WorldLinks links;
 
     @Override
     public void onEnable() {
@@ -73,7 +79,15 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         }
         reload();
         purged.addAll(YamlConfiguration.loadConfiguration(purgedFile()).getStringList("tags"));
+        store = new ImportStore(getDataFolder().toPath().resolve("history"), getLogger());
+        store.load();
+        links = new WorldLinks(this);
+        links.rebuild(store.all());
+        if (links.buttonCount() + links.teleportCount() > 0) {
+            getLogger().info(store.all().size() + " import(s) standing, " + links.buttonCount() + " button(s) and " + links.teleportCount() + " teleport(s) working.");
+        }
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(links, this);
         // anonymous usage stats (bstats.org/plugin/bukkit/BspImport/35920); server owners can turn
         // them off in plugins/bStats/config.yml
         new Metrics(this, 35920);
@@ -107,7 +121,12 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
 
     @Override
     public void onDisable() {
-        if (running != null) running.cancel();
+        if (running != null) {
+            // what was built so far can still be undone after the restart
+            running.cancel();
+            saveRecord(running, runningFor, false);
+            running = null;
+        }
     }
 
     private void reload() {
@@ -158,12 +177,30 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
                     startImport(p, args[1], scale, p.getLocation(), confirm);
                 }
             }
-            case "undo" -> undo(sender);
+            case "undo" -> undo(sender, args.length >= 2 ? args[1] : null);
+            case "history" -> history(sender);
+            case "export" -> {
+                if (args.length < 2) {
+                    error(sender, "Usage: /bsp export <map> [scale]");
+                } else {
+                    Double scale = null;
+                    if (args.length >= 3) {
+                        try {
+                            scale = Double.parseDouble(args[2]);
+                        } catch (NumberFormatException e) {
+                            error(sender, "Scale is a number of CS units per block, like 32.");
+                            return true;
+                        }
+                    }
+                    startExport(sender, args[1], scale);
+                }
+            }
             case "cancel" -> {
                 if (running == null) {
                     error(sender, "Nothing is being built.");
                 } else {
                     running.cancel();
+                    saveRecord(running, runningFor, false);
                     running = null;
                     runningFor = null;
                     info(sender, "Stopped. The blocks placed so far stay; /bsp undo removes them.");
@@ -181,9 +218,13 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
-        if (args.length == 1) out.addAll(List.of("list", "info", "import", "undo", "cancel", "reload", "help"));
-        else if (args.length == 2 && (args[0].equalsIgnoreCase("info") || args[0].equalsIgnoreCase("import"))) out.addAll(mapNames());
-        else if (args.length == 3 && args[0].equalsIgnoreCase("import")) out.addAll(List.of("32", "24", "48"));
+        if (args.length == 1) out.addAll(List.of("list", "info", "import", "export", "undo", "history", "cancel", "reload", "help"));
+        else if (args.length == 2 && (args[0].equalsIgnoreCase("info") || args[0].equalsIgnoreCase("import") || args[0].equalsIgnoreCase("export"))) out.addAll(mapNames());
+        else if (args.length == 3 && (args[0].equalsIgnoreCase("import") || args[0].equalsIgnoreCase("export"))) out.addAll(List.of("32", "24", "48"));
+        else if (args.length == 2 && args[0].equalsIgnoreCase("undo")) {
+            List<ImportRecord> all = store.all();
+            for (int i = 0; i < all.size(); i++) out.add(String.valueOf(all.size() - i));
+        }
         String last = args[args.length - 1].toLowerCase(Locale.ROOT);
         return out.stream().filter(s -> s.toLowerCase(Locale.ROOT).startsWith(last)).toList();
     }
@@ -195,7 +236,9 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         line(s, "/bsp list", "the .bsp files in plugins/BspImport/maps");
         line(s, "/bsp info <map>", "size, textures, spawns, before building");
         line(s, "/bsp import <map> [scale]", "build it centered on you (use an empty world)");
-        line(s, "/bsp undo", "take the last import back out, restoring what was there");
+        line(s, "/bsp export <map> [scale]", "save it as a .schem for WorldEdit instead of building it");
+        line(s, "/bsp history", "the imports standing in your worlds, newest first");
+        line(s, "/bsp undo [number]", "take an import back out (the newest by default), restoring what was there");
         line(s, "/bsp cancel · /bsp reload", "stop building, reload config and WADs");
     }
 
@@ -283,24 +326,84 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         });
     }
 
-    private void undo(CommandSender s) {
-        if (lastImport == null) {
-            error(s, "Nothing to undo since the server started.");
+    /** Newest first, numbered from 1, as /bsp undo takes them. */
+    private void history(CommandSender s) {
+        List<ImportRecord> all = store.all();
+        if (all.isEmpty()) {
+            info(s, "No imports standing.");
             return;
         }
+        info(s, all.size() + " import(s), newest first:");
+        java.text.DateFormat when = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT);
+        for (int i = all.size() - 1, n = 1; i >= 0; i--, n++) {
+            ImportRecord r = all.get(i);
+            String extras = (r.buttons.isEmpty() ? "" : ", " + r.buttons.size() + " buttons") + (r.teleports.isEmpty() ? "" : ", " + r.teleports.size() + " teleports");
+            line(s, n + ". " + r.map, r.world + " at " + (r.ox + r.nx / 2) + " " + r.oy + " " + (r.oz + r.nz / 2) + ", " + r.placed + " blocks" + extras
+                    + ", " + when.format(new java.util.Date(r.time)) + (store.undoable(r) ? "" : " (too old to undo)"));
+        }
+    }
+
+    /** By number (1 = newest, as /bsp history shows them) or by map name; the newest when null. */
+    private ImportRecord pick(String which) {
+        List<ImportRecord> all = store.all();
+        if (all.isEmpty()) return null;
+        if (which == null) return all.get(all.size() - 1);
+        try {
+            int n = Integer.parseInt(which);
+            return n >= 1 && n <= all.size() ? all.get(all.size() - n) : null;
+        } catch (NumberFormatException ignored) {
+            // a map name
+        }
+        for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).map.equalsIgnoreCase(which)) return all.get(i);
+        return null;
+    }
+
+    private void undo(CommandSender s, String which) {
         if (undoing) {
             error(s, "Already undoing.");
             return;
         }
         if (running != null) {
             running.cancel();
+            saveRecord(running, runningFor, false);
             running = null;
             runningFor = null;
         }
+        ImportRecord r = pick(which);
+        if (r == null) {
+            error(s, which == null ? "Nothing to undo." : "No import " + which + ". /bsp history lists them.");
+            return;
+        }
+        if (!store.undoable(r)) {
+            error(s, r.map + " is too old to undo (only the newest " + Math.max(1, getConfig().getInt("undo-history", 10)) + " can be).");
+            return;
+        }
+        World world = Bukkit.getWorld(r.world);
+        if (world == null) {
+            error(s, "The world " + r.world + " isn't loaded.");
+            return;
+        }
         undoing = true;
-        String name = lastImportName;
-        if (lastImport.displays() > 0) {
-            purged.add(lastImport.tag());
+        info(s, "Taking " + r.map + " back out (" + r.placed + " blocks)...");
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            ImportStore.UndoData data;
+            try {
+                data = store.loadUndo(r);
+            } catch (IOException e) {
+                Bukkit.getScheduler().runTask(this, () -> {
+                    undoing = false;
+                    error(s, "Couldn't read the undo file of " + r.map + ": " + e.getMessage());
+                });
+                return;
+            }
+            Bukkit.getScheduler().runTask(this, () -> runUndo(s, r, data, world));
+        });
+    }
+
+    private void runUndo(CommandSender s, ImportRecord r, ImportStore.UndoData data, World world) {
+        if (!r.displays.isEmpty()) {
+            String tag = r.id;
+            purged.add(tag);
             YamlConfiguration y = new YamlConfiguration();
             y.set("tags", new ArrayList<>(purged));
             try {
@@ -309,20 +412,96 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
                 getLogger().warning("Couldn't save undone.yml: " + e.getMessage());
             }
         }
-        info(s, "Taking " + name + " back out (" + lastImport.placed() + " blocks)...");
-        int[] shown = {0};
-        lastImport.undo(percent -> {
-            if (percent >= shown[0] + 25) {
-                shown[0] = percent;
-                info(s, "Undo: " + percent + "%");
+        int perTick = Math.max(500, getConfig().getInt("blocks-per-tick", 20000));
+        org.bukkit.block.data.BlockData air = Material.AIR.createBlockData();
+        Map<String, org.bukkit.block.data.BlockData> parsed = new java.util.HashMap<>();
+        int total = Math.max(1, data.placed().cardinality());
+        new org.bukkit.scheduler.BukkitRunnable() {
+            private int next = data.placed().nextSetBit(0);
+            private int done;
+            private int shown;
+
+            @Override
+            public void run() {
+                int budget = perTick;
+                while (next >= 0 && budget-- > 0) {
+                    int x = next % r.nx;
+                    int z = (next / r.nx) % r.nz;
+                    int y = next / (r.nx * r.nz);
+                    String before = data.previous().get(next);
+                    org.bukkit.block.data.BlockData bd = air;
+                    if (before != null) {
+                        bd = parsed.computeIfAbsent(before, k -> {
+                            try {
+                                return Bukkit.createBlockData(k);
+                            } catch (IllegalArgumentException e) {
+                                return air;
+                            }
+                        });
+                    }
+                    world.getBlockAt(r.ox + x, r.oy + y, r.oz + z).setBlockData(bd, false);
+                    done++;
+                    next = data.placed().nextSetBit(next + 1);
+                }
+                if (next >= 0) {
+                    int percent = done * 100 / total;
+                    if (percent >= shown + 25) {
+                        shown = percent;
+                        info(s, "Undo: " + percent + "%");
+                    }
+                    return;
+                }
+                for (java.util.UUID id : r.displays) {
+                    org.bukkit.entity.Entity e = world.getEntity(id);
+                    if (e != null) e.remove();
+                }
+                cancel();
+                store.remove(r);
+                links.rebuild(store.all());
+                undoing = false;
+                info(s, "Undone: " + r.map + " is gone and whatever was there before is back.");
             }
-        }, () -> {
-            undoing = false;
-            lastImport = null;
-            lastImportName = null;
-            info(s, "Undone: " + name + " is gone and whatever was there before is back.");
-        }).runTaskTimer(this, 1L, 1L);
+        }.runTaskTimer(this, 1L, 1L);
     }
+
+    /** Keeps an import (finished or stopped part way) so it can be undone, and its buttons and teleports work. */
+    private void saveRecord(Placer placer, String name, boolean finished) {
+        if (placer == null || placer.placed() == 0) return;
+        VoxelGrid g = placer.grid();
+        int ox = placer.ox(), oy = placer.oy(), oz = placer.oz();
+        java.util.BitSet placed = placer.placedMask();
+        List<ImportRecord.Button> buttons = new ArrayList<>();
+        for (Map.Entry<Integer, VoxelGrid.Button> e : g.buttons.entrySet()) {
+            if (!placed.get(e.getKey())) continue;
+            List<int[]> doors = new ArrayList<>();
+            for (String door : e.getValue().doors()) {
+                for (int lower : g.doorNames.getOrDefault(door, List.of())) {
+                    if (!placed.get(lower)) continue;
+                    doors.add(new int[]{ox + lower % g.nx, oy + lower / (g.nx * g.nz), oz + (lower / g.nx) % g.nz});
+                }
+            }
+            int i = e.getKey();
+            if (!doors.isEmpty()) buttons.add(new ImportRecord.Button(ox + i % g.nx, oy + i / (g.nx * g.nz), oz + (i / g.nx) % g.nz, doors));
+        }
+        List<ImportRecord.Teleport> teleports = new ArrayList<>();
+        if (finished) {
+            for (VoxelGrid.Teleport t : g.teleports) {
+                teleports.add(new ImportRecord.Teleport(ox + t.x0(), oy + t.y0(), oz + t.z0(), ox + t.x1(), oy + t.y1(), oz + t.z1(),
+                        ox + t.tx(), oy + t.ty(), oz + t.tz(), t.yaw()));
+            }
+        }
+        ImportRecord r = new ImportRecord(placer.tag(), name == null ? "?" : name, placer.world().getName(), System.currentTimeMillis(),
+                ox, oy, oz, g.nx, g.ny, g.nz, placer.placed(), new ArrayList<>(placer.spawned()), buttons, teleports);
+        try {
+            store.save(r, placed, placer.previousStates(), Math.max(1, getConfig().getInt("undo-history", 10)));
+        } catch (IOException e) {
+            getLogger().log(Level.WARNING, "Couldn't save the undo data of " + name, e);
+        }
+        links.rebuild(store.all());
+    }
+
+    /** A map cut into blocks, ready to build or to write out. */
+    private record Prepared(VoxelGrid grid, BlockChooser chooser) {}
 
     private void startImport(CommandSender p, String name, Double scaleArg, Location at, boolean confirm) {
         if (undoing) {
@@ -335,27 +514,84 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
                     + "(/mv create <name> normal -g BspImport makes an empty one). To build here anyway: /bsp import " + name + " confirm");
             return;
         }
-        if (running != null) {
+        if (running != null || runningFor != null) {
             error(p, "Already building " + runningFor + ". /bsp cancel to stop it.");
             return;
         }
+        int perTick = Math.max(500, getConfig().getInt("blocks-per-tick", 20000));
+        World world = at.getWorld();
+        prepare(p, name, scaleArg, ready -> build(p, name, ready.grid(), ready.chooser(), world, at, perTick));
+    }
+
+    /** /bsp export: the same blocks as an import, written to a .schem instead of the world. */
+    private void startExport(CommandSender p, String name, Double scaleArg) {
+        if (exporting) {
+            error(p, "Already exporting a map.");
+            return;
+        }
+        if (runningFor != null && running == null) {
+            error(p, "Wait until " + runningFor + " is read.");
+            return;
+        }
+        exporting = true;
+        prepare(p, name, scaleArg, ready -> {
+            Path out = getDataFolder().toPath().resolve("exports").resolve(name + ".schem");
+            @SuppressWarnings("deprecation")
+            int dataVersion = Bukkit.getUnsafe().getDataVersion();
+            info(p, "Writing " + name + ".schem: " + ready.grid().nx + " × " + ready.grid().nz + " blocks, " + ready.grid().ny + " tall...");
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                try {
+                    int blocks = SchematicWriter.write(out, name, ready.grid(), ready.chooser(), dataVersion);
+                    List<String> copies = new ArrayList<>();
+                    for (String we : List.of("WorldEdit", "FastAsyncWorldEdit")) {
+                        Path dir = getDataFolder().toPath().getParent().resolve(we).resolve("schematics");
+                        if (!Files.isDirectory(dir)) continue;
+                        Files.copy(out, dir.resolve(name + ".schem"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        copies.add(we);
+                    }
+                    String where = "plugins/BspImport/exports/" + name + ".schem"
+                            + (copies.isEmpty() ? "" : " (and in " + String.join(" and ", copies) + "'s schematics: //schem load " + name + ")");
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        exporting = false;
+                        info(p, "Saved " + name + " (" + blocks + " blocks) to " + where + ". Small prop displays, buttons and teleports aren't part of a schematic.");
+                    });
+                } catch (IOException | RuntimeException e) {
+                    getLogger().log(Level.WARNING, "Export of " + name + " failed", e);
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        exporting = false;
+                        error(p, "Couldn't write " + name + ".schem: " + e.getMessage());
+                    });
+                }
+            });
+        }, () -> exporting = false);
+    }
+
+    private void prepare(CommandSender p, String name, Double scaleArg, java.util.function.Consumer<Prepared> then) {
+        prepare(p, name, scaleArg, then, () -> { });
+    }
+
+    /** Reads the map and cuts it into blocks off the main thread, then hands the result over on it. */
+    private void prepare(CommandSender p, String name, Double scaleArg, java.util.function.Consumer<Prepared> then, Runnable failed) {
         Path file = mapFile(name);
         if (file == null) {
             error(p, "No " + name + ".bsp in plugins/BspImport/maps/.");
+            failed.run();
             return;
         }
         double scale = scaleArg != null ? scaleArg : getConfig().getDouble("scale", 32);
         if (scale < 8 || scale > 128) {
             error(p, "Scale has to be between 8 and 128 units per block.");
+            failed.run();
             return;
         }
         FileConfiguration c = getConfig();
         Material fill = material(c.getString("fill-block"), Material.STONE);
         Material sky = material(c.getString("sky-block"), Material.BARRIER);
-        int perTick = Math.max(500, c.getInt("blocks-per-tick", 20000));
-        World world = at.getWorld();
-        runningFor = name;
-        running = null;
+        boolean forImport = !exporting;
+        if (forImport) {
+            runningFor = name;
+            running = null;
+        }
         info(p, "Reading " + name + ".bsp and cutting it into blocks...");
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             VoxelGrid grid;
@@ -405,23 +641,31 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
                                 Math.max(0, c.getInt("display-limit", 8000)), propMin)
                         : null;
                 int[] lastShown = {0};
+                Voxelizer.Links mapLinks = new Voxelizer.Links(c.getBoolean("buttons", true), c.getBoolean("teleports", true));
                 grid = new Voxelizer(bsp, options(scale, bsp)).run(percent -> {
                     if (percent >= lastShown[0] + 25) {
                         lastShown[0] = percent;
                         Bukkit.getScheduler().runTask(this, () -> info(p, "Reading the map: " + percent + "%"));
                     }
                 }, new Voxelizer.Extras(props, pattern(c.getString("metal-door-names", "metal|steel|iron")),
-                        Math.max(1, c.getInt("door-max-width", 2)), keep, seeThroughTextures(bsp, materials), patterns, lights, shown));
+                        Math.max(1, c.getInt("door-max-width", 2)), keep, seeThroughTextures(bsp, materials), patterns, lights, shown, mapLinks));
                 variants = patterns == null ? new BlockPalette.Style[0][] : patterns.variants();
             } catch (IOException | RuntimeException e) {
                 getLogger().log(Level.WARNING, "Import of " + name + " failed", e);
                 Bukkit.getScheduler().runTask(this, () -> {
-                    runningFor = null;
+                    if (forImport) runningFor = null;
+                    failed.run();
                     error(p, "Couldn't read " + name + ".bsp: " + e.getMessage());
                 });
                 return;
             }
-            Bukkit.getScheduler().runTask(this, () -> build(p, name, grid, blocks, variants, fillStyle, sky, world, at, perTick));
+            BlockChooser chooser = new BlockChooser(grid, blocks, variants, fillStyle, sky,
+                    doorMaterial(c.getString("wood-door"), Material.OAK_DOOR),
+                    doorMaterial(c.getString("metal-door"), Material.WAXED_WEATHERED_COPPER_DOOR),
+                    doorMaterial(c.getString("button-door"), Material.IRON_DOOR),
+                    buttonMaterial(c.getString("button-block")));
+            Prepared ready = new Prepared(grid, chooser);
+            Bukkit.getScheduler().runTask(this, () -> then.accept(ready));
         });
     }
 
@@ -451,8 +695,7 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         return new BlockPalette.Style(st.full(), st.slab(), st.stairs(), thin);
     }
 
-    private void build(CommandSender p, String name, VoxelGrid g, BlockPalette.Style[] blocks, BlockPalette.Style[][] variants, BlockPalette.Style fill,
-                       Material sky, World world, Location at, int perTick) {
+    private void build(CommandSender p, String name, VoxelGrid g, BlockChooser chooser, World world, Location at, int perTick) {
         int min = world.getMinHeight();
         int max = world.getMaxHeight();
         if (g.ny > max - min) {
@@ -466,20 +709,17 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         int solid = g.count(VoxelGrid.SOLID) + g.count(VoxelGrid.SKY) + g.count(VoxelGrid.INVISIBLE)
                 + g.count(VoxelGrid.WATER) + g.count(VoxelGrid.LADDER);
         info(p, "Building " + name + ": " + g.nx + " × " + g.nz + " blocks, " + g.ny + " tall, about " + solid + " blocks.");
-        FileConfiguration c = getConfig();
-        running = new Placer(g, blocks, variants, fill, sky, doorMaterial(c.getString("wood-door"), Material.OAK_DOOR),
-                doorMaterial(c.getString("metal-door"), Material.WAXED_WEATHERED_COPPER_DOOR), world, ox, oy, oz, perTick,
+        running = new Placer(g, chooser, world, ox, oy, oz, perTick,
                 "bspimport-" + Long.toHexString(new java.util.Random().nextLong() & 0xFFFFFFFFFFL),
                 percent -> info(p, "Building " + name + ": " + percent + "%"),
                 () -> finished(p, name, g, world, ox, oy, oz));
-        lastImport = running;
-        lastImportName = name;
         running.runTaskTimer(this, 1L, 1L);
     }
 
     private void finished(CommandSender p, String name, VoxelGrid g, World world, int ox, int oy, int oz) {
         int placed = running.placed();
         int shownProps = running.displays();
+        saveRecord(running, name, true);
         running = null;
         runningFor = null;
         List<Location> ct = locations(g.ctSpawns, world, ox, oy, oz);
@@ -489,7 +729,7 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
         double size = Math.max(g.nx, g.nz) + 4;
         saveImport(world, ct, t, cx, cz, size);
         String done = "Built " + name + " (" + placed + " blocks, " + g.count(VoxelGrid.LIGHT) + " lights, " + shownProps
-                + " small prop parts). Spawns in the map: " + ct.size() + " CT, " + t.size() + " T.";
+                + " small prop parts, " + g.buttons.size() + " buttons, " + g.teleports.size() + " teleports). Spawns in the map: " + ct.size() + " CT, " + t.size() + " T.";
         info(p, done);
         if (p instanceof Player) getLogger().info(done);
         if (!ct.isEmpty() && p instanceof Player player && player.isOnline()) player.teleport(ct.get(0));
@@ -593,6 +833,11 @@ public final class BspImportPlugin extends JavaPlugin implements org.bukkit.even
             getLogger().warning("Bad regular expression in config: " + regex);
             return Pattern.compile("$^");
         }
+    }
+
+    private Material buttonMaterial(String name) {
+        Material m = name == null ? null : Material.matchMaterial(name);
+        return m != null && org.bukkit.Tag.BUTTONS.isTagged(m) ? m : Material.POLISHED_BLACKSTONE_BUTTON;
     }
 
     private Material doorMaterial(String name, Material fallback) {

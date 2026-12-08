@@ -3,8 +3,8 @@
 A Paper plugin that builds Counter-Strike 1.6 and Source 1 maps out of Minecraft blocks.
 
 Drop a `.bsp` file into the plugin folder, stand in an empty world, run `/bsp import <map>`, and the
-map is built around you: walls, floors, stairs, ladders, water, doors, glass, fences, props and
-lights.
+map is built around you: walls, floors, stairs, ladders, water, doors, buttons, teleports, glass,
+fences, props and lights. Or save it as a `.schem` and paste it with WorldEdit.
 
 | CS 1.6 (GoldSrc) | Source |
 | --- | --- |
@@ -27,6 +27,12 @@ Source 2 maps are not supported.
 - **Doors** (`func_door`, `func_door_rotating`, `prop_door_rotating`, and door models placed as
   plain props) become Minecraft doors that open by hand. Openings wider than `door-max-width` stay
   open.
+- **Buttons** that open doors (`func_button`, straight or through `multi_manager`, `trigger_relay`
+  and Source outputs) become Minecraft buttons where the map has them. The doors they open become
+  iron doors that only open with their button, as in the game: jail cells stay shut until the warden
+  opens them. Pressing again shuts them.
+- **Teleports** (`trigger_teleport`): walking into one sends you to its destination, facing the way
+  the map says.
 - **Props** (Source only) are built from the game's own models. Small props (chairs, bottles,
   signs) and props you walk through (door frames, metal detectors) become scaled block displays, so
   they look right without blocking the way.
@@ -41,7 +47,7 @@ Source 2 maps are not supported.
 
 ## Requirements
 
-- Paper 26.3 or newer, Java 25.
+- Paper 26.3 or newer (tested on 26.3 and 26.4), Java 25.
 - The maps themselves. BspImport ships no game content.
 - For CS 1.6 texture colors: the game's `.wad` files (`cstrike.wad`, `halflife.wad`, ...). Maps
   usually only name their textures and keep the pixels in these.
@@ -88,13 +94,26 @@ All commands need `bspimport.use` (ops by default).
 | `/bsp list` | The maps in `plugins/BspImport/maps/` |
 | `/bsp info <map>` | Size, textures, spawns and brush entities, before building |
 | `/bsp import <map> [scale]` | Build the map centered on you |
-| `/bsp undo` | Take the last import back out and restore what was there |
+| `/bsp export <map> [scale]` | Save the map as a `.schem` instead of building it |
+| `/bsp history` | The imports standing in your worlds, newest first |
+| `/bsp undo [number]` | Take an import back out (the newest by default) and restore what was there |
 | `/bsp cancel` | Stop a build in progress |
 | `/bsp reload` | Reload the config and the WADs |
 
 Imports into the server's main world ask for `confirm` at the end of the command first.
 
 From the console: `/bsp import <map> <scale> <world> <x> <y> <z> [confirm]`.
+
+Imports are kept across restarts in `plugins/BspImport/history/`, so their buttons and teleports keep
+working and `/bsp undo` still takes them back out after a restart. The newest `undo-history` (10) can
+be undone; older ones keep working but can't be undone any more.
+
+## Export to WorldEdit
+
+`/bsp export <map> [scale]` writes `plugins/BspImport/exports/<map>.schem` (Sponge schematic v3), and
+copies it into WorldEdit's or FastAsyncWorldEdit's `schematics/` folder when one is installed. Then
+`//schem load <map>` and `//paste` build it centered on you, the same blocks `/bsp import` places.
+Small prop displays, buttons and teleports need BspImport and aren't part of the schematic.
 
 ## Scale
 
@@ -118,6 +137,10 @@ knowing:
 | `patterns` | `true` | Wall blocks follow their texture's pattern |
 | `pattern-contrast` | `30` | Higher keeps more walls plain |
 | `skip-switched` | `true` | Leave out whatever the map's logic switches on and off |
+| `buttons` | `true` | Buttons that open the map's doors |
+| `button-door` | `IRON_DOOR` | What the doors a button opens are made of |
+| `teleports` | `true` | The map's teleports |
+| `undo-history` | `10` | How many of the newest imports can be undone |
 | `texture-rules` | | Force a block for texture names matching a regular expression |
 
 ## Building from source
