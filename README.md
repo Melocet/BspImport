@@ -47,7 +47,7 @@ Source 2 maps are not supported.
 
 ## Requirements
 
-- Paper 26.3 or newer (tested on 26.3 and 26.4), Java 25.
+- Paper 26.1.2 or newer (tested on 26.1.2, 26.2, 26.3 and 26.4), Java 25.
 - The maps themselves. BspImport ships no game content.
 - For CS 1.6 texture colors: the game's `.wad` files (`cstrike.wad`, `halflife.wad`, ...). Maps
   usually only name their textures and keep the pixels in these.
